@@ -19,7 +19,7 @@
     "hono": "^4.13.17",
     "postgres": "^3.4.5",
     "tar-fs": "^3.1.1",
-    "tar-stream": "^3.2.2",
+    "tar-stream": "^3.3.0",
     "yaml": "^2.9.1"
   },
   "devDependencies": {
