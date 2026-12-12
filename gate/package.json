@@ -13,7 +13,7 @@
   },
   "dependencies": {
     "@hono/node-server": "^2.1.6",
-    "@simplewebauthn/server": "^14.1.0",
+    "@simplewebauthn/server": "^14.2.0",
     "hono": "^4.13.17",
     "postgres": "^4.1.0"
   },
