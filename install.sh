@@ -159,7 +159,7 @@ case "$docker_endpoint" in
   unix://*) ;;
   *) die "run the installer on the Docker host using its local Unix socket; remote TCP/SSH daemons are not supported" ;;
 esac
-if docker info --format '{{json .SecurityOptions}}' | grep -q rootless; then
+if grep -q rootless <<<"$(docker info --format '{{json .SecurityOptions}}')"; then
   die "rootless Docker is not supported; use a local rootful Docker engine"
 fi
 engine=$(docker version --format '{{.Server.Version}}')
