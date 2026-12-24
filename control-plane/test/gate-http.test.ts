@@ -5,7 +5,7 @@ import { createServer } from "node:net";
 import { spawn, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
 import { fileURLToPath } from "node:url";
-import { createHash } from "node:crypto";
+import { createHash, generateKeyPairSync, randomBytes } from "node:crypto";
 import postgres from "postgres";
 
 const url = process.env.NANODEPLOY_TEST_DATABASE_URL;
@@ -241,4 +241,46 @@ test("signing out from an app invalidates both its host session and the root", o
 test("repeated password failures are rate limited", options, async () => {
   for (let i = 0; i < 6; i++) assert.equal((await request("/login", { form: { login: "unknown", password: "wrong" }, headers: { "x-nanodeploy-client-ip": "192.0.2.99" } })).status, 401);
   assert.equal((await request("/login", { form: { login: "unknown", password: "wrong" }, headers: { "x-nanodeploy-client-ip": "192.0.2.99" } })).status, 429);
+});
+
+test("a sign-in cannot end on another site through the auth host's own address", options, async () => {
+  const signedIn = await request("/login", { form: { login: "member", password, to: `${origin}//evil.invalid/x` }, headers: { "x-nanodeploy-client-ip": "192.0.2.3" } });
+  assert.equal(signedIn.status, 303);
+  assert.equal(signedIn.headers.location, "/");
+  const already = await request(`/login?to=${encodeURIComponent(`${origin}//evil.invalid/x`)}`, { cookie: cookie(signedIn, "__Host-nd_root") });
+  assert.equal(already.headers.location, "/");
+});
+
+test("parallel password guesses share one budget", options, async () => {
+  const answers = await Promise.all(Array.from({ length: 12 }, () =>
+    request("/login", { form: { login: "parallel", password: "wrong" }, headers: { "x-nanodeploy-client-ip": "192.0.2.98" } })));
+  assert.ok(answers.filter((r) => r.status === 401).length <= 6);
+});
+
+test("resetting an account with a passkey ends the old password and sessions", options, async () => {
+  await store.sql`insert into gate.users (id, username, display_name) values ('reset-member', 'reset-member', 'Reset Member')`;
+  for (const [raw, purpose] of [["audit-reset-welcome", "welcome"], ["audit-reset", "reset"]]) {
+    await store.sql`insert into gate.tokens (token_hash, user_id, purpose, expires_at) values (${hash(raw)}, 'reset-member', ${purpose}, now() + interval '1 hour')`;
+  }
+  const headers = { "x-nanodeploy-client-ip": "192.0.2.50" };
+  const before = cookie(await request("/welcome/audit-reset-welcome", { form: { password, confirm: password }, headers }), "__Host-nd_root");
+  assert.equal((await request("/account", { cookie: before })).status, 200);
+
+  const opts = await request("/webauthn/register/options", { json: { token: "audit-reset" }, headers });
+  // a software authenticator, just enough of one: "none" attestation, P-256 key
+  const { publicKey } = generateKeyPairSync("ec", { namedCurve: "P-256" });
+  const jwk = publicKey.export({ format: "jwk" });
+  const id = randomBytes(32);
+  const authData = Buffer.concat([hash("apps.audit.invalid"), Buffer.from([0x45, 0, 0, 0, 0]), Buffer.alloc(16), Buffer.from([0, id.length]), id,
+    Buffer.from("a5010203262001215820", "hex"), Buffer.from(jwk.x!, "base64url"), Buffer.from("225820", "hex"), Buffer.from(jwk.y!, "base64url")]);
+  const attestation = Buffer.concat([Buffer.from("a363666d74646e6f6e656761747453746d74a0686175746844617461" + "58", "hex"), Buffer.from([authData.length]), authData]);
+  const client = JSON.stringify({ type: "webauthn.create", challenge: JSON.parse(opts.body).challenge, origin, crossOrigin: false });
+  const response = { id: id.toString("base64url"), rawId: id.toString("base64url"), type: "public-key", clientExtensionResults: {},
+    response: { clientDataJSON: Buffer.from(client).toString("base64url"), attestationObject: attestation.toString("base64url"), transports: [] } };
+  const done = await request("/webauthn/register/verify", { cookie: cookie(opts, "__Host-nd_wa"), json: { token: "audit-reset", response }, headers });
+  assert.equal(done.status, 200, done.body);
+
+  assert.equal((await request("/account", { cookie: before })).status, 303, "sessions opened before the reset end");
+  assert.equal((await request("/login", { form: { login: "reset-member", password }, headers })).status, 401, "the old password is gone");
+  assert.equal((await request("/account", { cookie: cookie(done, "__Host-nd_root") })).status, 200);
 });

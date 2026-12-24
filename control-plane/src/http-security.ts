@@ -1,5 +1,22 @@
 import { createHash } from "node:crypto";
+import { isIP } from "node:net";
 import type { Context } from "hono";
+
+// Same function as in gate/src/ratelimit.ts: the two services share no code.
+// One IPv6 subscriber holds at least a /64, so 2^64 addresses: counting each
+// would be no limit at all. IPv4 addresses, mapped ones included, stay whole.
+export function addressKey(address: string): string {
+  const ip = address.replace(/%.*$/, "");
+  if (isIP(ip) !== 6) return ip;
+  const [head, tail] = new URL(`http://[${ip}]`).hostname.slice(1, -1).split("::");
+  const left = head ? head.split(":") : [];
+  const right = tail ? tail.split(":") : [];
+  const groups = [...left, ...Array(8 - left.length - right.length).fill("0"), ...right];
+  if (groups.slice(0, 6).join(":") === "0:0:0:0:0:ffff") {
+    return groups.slice(6).flatMap((g) => [parseInt(g, 16) >> 8, parseInt(g, 16) & 255]).join(".");
+  }
+  return `${groups.slice(0, 4).join(":")}::/64`;
+}
 
 export function requestBudget(maximum: number, windowMs: number) {
   const buckets = new Map<string, { count: number; until: number }>();

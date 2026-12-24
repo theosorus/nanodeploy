@@ -6,9 +6,9 @@ import { reloadCaddy } from "./docker.js";
 const CONF_DIR = process.env.CADDY_CONF_DIR ?? "/etc/caddy/conf.d";
 const DOMAIN = process.env.APPS_DOMAIN!;
 
-// app.name lands inside an unquoted caddyfile value (sablier display_name):
-// braces, $, quotes, backslash and newlines would break the whole config at
-// reload. A single bad site file used to take every app down with it.
+// app.name lands inside a quoted caddyfile value (sablier display_name): quotes,
+// backslash and newlines would end it, braces and $ would be expanded. Any of
+// them could break the whole config at reload. A single bad site file used to take every app down with it.
 const cleanName = (s: string) => s.replace(/[\r\n"{}$\\]/g, "").slice(0, 60);
 
 // The routes of an app once access is settled: its API through sablier to the
@@ -35,7 +35,7 @@ function appRoutes(app: AppRow, indent: string): string[] {
       out.push(`\t\t\tgroup ${app.slug}`);
       out.push(`\t\t\tsession_duration ${app.idle_timeout}`);
       out.push(`\t\t\tdynamic {`);
-      out.push(`\t\t\t\tdisplay_name ${name}`);
+      out.push(`\t\t\t\tdisplay_name "${name}"`);
       out.push(`\t\t\t\ttheme ghost`);
       out.push(`\t\t\t}`);
       out.push(`\t\t}`);
@@ -71,8 +71,11 @@ export function renderSite(app: AppRow) {
   // Answered by caddy itself, it costs no process; the access log records it.
   lines.push(`\thandle /_nd/e {`, `\t\trespond 204`, `\t}`);
   // sign-in callback, /_nd/me, /_nd/login, /_nd/logout: served by gate on
-  // every app host, before any access check
-  lines.push(`\thandle /_nd/* {`, `\t\treverse_proxy gate:4000`, `\t}`);
+  // every app host, before any access check. The client address is set on the
+  // way out, see nanodeploy_platform in the Caddyfile; it is spelled out here so
+  // that these files still load with the Caddyfile of an earlier version.
+  lines.push(`\thandle /_nd/* {`, `\t\treverse_proxy gate:4000 {`,
+    `\t\t\theader_up X-Nanodeploy-Client-IP {client_ip}`, `\t\t}`, `\t}`);
 
   if (app.access === "public" && !(app.protect ?? []).length) {
     lines.push(`\t@gated path /api/*`);

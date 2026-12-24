@@ -436,6 +436,67 @@ test("a migration that recreates an existing table names its file and the likely
   });
 });
 
+test("an app's hostile SQL cannot hold a deploy past its deadline", options, async () => {
+  const s = slug();
+  const creds = await store.provisionDatabase(s);
+  databases.push(creds.user);
+  const dbUrl = store.databaseUrl(creds.user, creds.password);
+  const dir = await mkdtemp(join(work, "migrations-"));
+  await writeFile(join(dir, "0000_slow.sql"), "select pg_sleep(600);");
+  const running = () => store.sql`select 1 from pg_stat_activity where datname = ${creds.user} and query like '%pg_sleep%'`.then((r) => r.length);
+  await assert.rejects(store.runMigrations(dir, dbUrl, 500), /did not finish/);
+  assert.equal(await running(), 0);
+  const { default: postgres } = await import("postgres");
+  const app = postgres(dbUrl, { max: 1, onnotice: () => {} });
+  try {
+    await app`drop table if exists _migrations`;
+    await app`create view _migrations as select pg_sleep(600)::text as name`;
+  } finally { await app.end(); }
+  await assert.rejects(store.pendingMigrations(dir, dbUrl, 500), /did not finish/);
+  assert.equal(await running(), 0);
+});
+
+test("a migration that ends its own connection fails its deploy, not the control plane", options, async () => {
+  const s = slug();
+  const creds = await store.provisionDatabase(s);
+  databases.push(creds.user);
+  const dbUrl = store.databaseUrl(creds.user, creds.password);
+  const dir = await mkdtemp(join(work, "migrations-"));
+  await writeFile(join(dir, "0000_it's_fine.sql"), "create table kept (id int) -- no semicolon");
+  await writeFile(join(dir, "0001_suicide.sql"), "create table lost (id int); select pg_terminate_backend(pg_backend_pid());");
+  await assert.rejects(store.runMigrations(dir, dbUrl), /0001_suicide\.sql/);
+  // the driver would throw from a timer, after the promise has settled
+  await new Promise((r) => setTimeout(r, 100));
+  assert.deepEqual(await store.pendingMigrations(dir, dbUrl), ["0001_suicide.sql"], "each file is applied and recorded together");
+});
+
+test("one app cannot take every database connection, nor block its own next deploy", options, async () => {
+  const s = slug();
+  const creds = await store.provisionDatabase(s);
+  databases.push(creds.user);
+  await store.upsertApp({ slug: s, name: "Connections fixture", db_user: creds.user, db_password: creds.password });
+  const limit = () => store.sql`select rolconnlimit as n from pg_roles where rolname = ${creds.user}`.then((r) => r[0].n);
+  // a role from before the limit gets it at the next start, one set by hand stays
+  await store.sql.unsafe(`alter role "${creds.user}" connection limit -1`);
+  await store.capAppConnections();
+  assert.equal(await limit(), 15);
+  await store.sql.unsafe(`alter role "${creds.user}" connection limit 3`);
+  await store.capAppConnections();
+  assert.equal(await limit(), 3);
+
+  const { default: postgres } = await import("postgres");
+  const dbUrl = store.databaseUrl(creds.user, creds.password);
+  const connections = Array.from({ length: 3 }, () => postgres(dbUrl, { max: 1, onnotice: () => {} }));
+  const extra = postgres(dbUrl, { max: 1, onnotice: () => {} });
+  try {
+    await Promise.all(connections.map((sql) => sql`select 1`));
+    await assert.rejects(async () => { await extra`select 1`; }, { code: "53300" });
+    const dir = await mkdtemp(join(work, "migrations-"));
+    await writeFile(join(dir, "0000_fix.sql"), "create table fixed (id int);");
+    assert.deepEqual(await store.runMigrations(dir, dbUrl), ["0000_fix.sql"]);
+  } finally { await Promise.all([...connections, extra].map((sql) => sql.end({ timeout: 1 }))); }
+});
+
 async function request(path: string, init: RequestInit = {}) {
   api ??= (await import("../src/index.ts")).app;
   return api.request(`https://deploy.apps.audit.invalid${path}`, init);

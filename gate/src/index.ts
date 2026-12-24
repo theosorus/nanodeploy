@@ -74,7 +74,7 @@ const tOf = (c: Context) => translator(langOf(c));
 const ipOf = (c: Context) => c.req.header("x-nanodeploy-client-ip") ?? "unknown";
 app.use("*", async (c, next) => {
   if (c.req.method === "POST") {
-    const wait = limit.take(`post:${ipOf(c)}`, 60, 60_000);
+    const wait = limit.take(`post:${limit.addressKey(ipOf(c))}`, 60, 60_000);
     if (wait) {
       c.header("Retry-After", String(wait));
       return c.json({ error: "too many requests" }, 429);
@@ -363,7 +363,8 @@ async function startRoot(c: Context, user: db.User) {
 async function destination(rootHash: Buffer, target: URL | null, state: string | null): Promise<string> {
   if (!target) return "/account";
   const host = target.hostname.toLowerCase();
-  if (host === AUTH_HOST) return target.pathname + target.search;
+  // "https://auth.<domain>//evil.example" is on this host, its path alone is not
+  if (host === AUTH_HOST) return safePath(target.pathname + target.search);
   const path = encodeURIComponent(target.pathname + target.search);
   // A sign-in that did not start on that host (a bookmark of this page, a link)
   // carries no proof of the browser: the host starts it over with its own
@@ -409,22 +410,20 @@ app.post("/login", async (c) => {
   const password = String(form.password ?? "");
   const target = safeTarget(String(form.to ?? ""));
   const state = signInState(form.st);
-  const keys = [`ip:${ipOf(c)}`, `login:${login.toLowerCase()}`];
   const render = async (error: string, status: 401 | 429) =>
     c.html(loginPage(t, lang, { to: target?.href ?? "", state: state ?? "", appName: await appNameFor(target), error, login }), status);
 
-  const wait = limit.waitSeconds(keys);
-  if (wait > 0) return render(t("tooMany", { s: wait }), 429);
+  const attempt = limit.reserve(ipOf(c), login);
+  if (attempt.wait > 0) return render(t("tooMany", { s: attempt.wait }), 429);
 
   const user = login ? await db.findLogin(login) : null;
   const hash = user && user.status === "active" ? await db.passwordOf(user.id) : null;
-  const ok = hash ? await verifyPassword(password, hash) : (await burnTime(password), false);
+  const ok = await attempt.unlessBusy(async () => hash ? verifyPassword(password, hash) : (await burnTime(password), false));
   if (!user || !ok) {
-    limit.failed(keys);
     await db.audit(user?.id ?? null, "login_failed", login, { ip: ipOf(c) });
     return render(t("wrongCredentials"), 401);
   }
-  limit.succeeded(keys);
+  attempt.succeeded();
   if (hash && passwordNeedsRehash(hash)) await db.setPassword(user.id, await hashPassword(password));
   await db.markPasswordUsed(user.id);
   await db.audit(user.id, "login", "password", { ip: ipOf(c) });
@@ -457,8 +456,8 @@ app.post("/webauthn/login/options", async (c) => {
 
 app.post("/webauthn/login/verify", async (c) => {
   if (!sameOrigin(c)) return c.json({ error: "cross-origin request refused" }, 403);
-  const keys = [`ip:${ipOf(c)}`];
-  if (limit.waitSeconds(keys) > 0) return c.json({ error: "too many attempts" }, 429);
+  const attempt = limit.reserve(ipOf(c));
+  if (attempt.wait > 0) return c.json({ error: "too many attempts" }, 429);
   const body = await c.req.json().catch(() => null);
   const challenge = await db.takeChallenge(getCookie(c, WEBAUTHN_COOKIE));
   deleteCookie(c, WEBAUTHN_COOKIE, { path: "/", secure: SECURE_COOKIES });
@@ -466,7 +465,6 @@ app.post("/webauthn/login/verify", async (c) => {
   const passkey = typeof response?.id === "string" ? await db.passkeyById(response.id) : null;
   const user = passkey ? await db.getUser(passkey.user_id) : null;
   if (!challenge || !passkey || !user || user.status !== "active") {
-    limit.failed(keys);
     return c.json({ error: "unknown passkey" }, 401);
   }
   try {
@@ -486,11 +484,10 @@ app.post("/webauthn/login/verify", async (c) => {
     if (!result.verified) throw new Error("not verified");
     await db.bumpPasskey(passkey.id, result.authenticationInfo.newCounter);
   } catch (err) {
-    limit.failed(keys);
     await db.audit(user.id, "login_failed", "passkey", { ip: ipOf(c) });
     return c.json({ error: "passkey refused" }, 401);
   }
-  limit.succeeded(keys);
+  attempt.succeeded();
   await db.audit(user.id, "login", "passkey", { ip: ipOf(c) });
   const rootHash = await startRoot(c, user);
   return c.json({ redirect: await destination(rootHash, safeTarget(body?.to), signInState(body?.st)) });
@@ -564,7 +561,12 @@ app.post("/webauthn/register/verify", async (c) => {
   });
   await db.audit(who.user.id, "passkey_added", null);
   if (who.tokenRow) {
-    if (who.tokenRow.purpose === "reset") await db.endUserSessions(who.user.id);
+    // a reset means the old password may be known to someone else: a passkey
+    // replaces it, it does not sit next to it
+    if (who.tokenRow.purpose === "reset") {
+      await db.deletePassword(who.user.id);
+      await db.endUserSessions(who.user.id);
+    }
     await startRoot(c, who.user);
   }
   return c.json({ redirect: "/account" });
@@ -681,14 +683,13 @@ app.post("/account/password", async (c) => {
   if (!root) return redirect;
   const form = await c.req.parseBody();
   const current = await db.passwordOf(root.user.id);
-  const keys = [`ip:${ipOf(c)}`, `login:${root.user.username}`];
   if (current) {
-    const wait = limit.waitSeconds(keys);
-    if (wait > 0) return c.html(await accountView(c, root, { error: t("tooMany", { s: wait }) }), 429);
-    if (!(await verifyPassword(String(form.current ?? ""), current))) {
-      limit.failed(keys);
+    const attempt = limit.reserve(ipOf(c), root.user.username);
+    if (attempt.wait > 0) return c.html(await accountView(c, root, { error: t("tooMany", { s: attempt.wait }) }), 429);
+    if (!(await attempt.unlessBusy(() => verifyPassword(String(form.current ?? ""), current)))) {
       return c.html(await accountView(c, root, { error: t("wrongCurrent") }), 400);
     }
+    attempt.succeeded();
   }
   const password = String(form.password ?? "");
   const problem = passwordProblem(password, root.user.username);

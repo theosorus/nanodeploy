@@ -56,7 +56,7 @@ env: []                  # names only, e.g. [OPENAI_API_KEY]
 | `idle.timeout` | `10m` | `<number><ms\|s\|m\|h>`, e.g. `30s`, `10m`, `1h`. | every deploy |
 | `idle.warm` | `false` | `true` keeps the backend always running. The dashboard's **Always active** overrides it. | until set in the dashboard |
 | `env` | `[]` | Variable names (`[A-Za-z_][A-Za-z0-9_]*`), at most 64. Not `DATABASE_URL`, `PORT` or proxy variables: the platform sets those. | every deploy |
-| `build.image` | `node:24-bookworm-slim` | Docker image used for Git builds. | Git only |
+| `build.image` | `node:24-bookworm-slim` | Docker image used for Git builds, from a registry. Image ids and names starting with `nanodeploy` are refused; no tag means `:latest`. | Git only |
 | `build.install` | `npm ci` with a lockfile, else `npm install` | One line. `""` skips the install. | Git only |
 | `build.command` | `npm run build` | One line. Must leave `dist/` and the entry file. | Git only |
 

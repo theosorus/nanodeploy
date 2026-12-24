@@ -50,6 +50,27 @@ updating. Automatic updates read the same `.env` setting. New installations
 keep the Docker 28+ default; plan an OS/engine upgrade to leave compatibility
 mode.
 
+## Security update: 24 December 2026
+
+An ordinary update: `./install.sh`, or the automatic updater. Nothing changes in
+`.env`, and everyone stays signed in. Three behaviours change for apps:
+
+- **Database connections.** Each app's role is limited to 15 of the 60 Postgres
+  connections. The control plane sets it at its next start on roles that have no
+  limit yet. An app that needs more can be given its own, which later starts keep:
+
+  ```bash
+  docker compose exec postgres psql -U postgres -c 'alter role "app_<slug>" connection limit 25'
+  ```
+
+- **Migrations** are stopped after ten minutes. Run a longer one by hand.
+- **`build.image`** no longer accepts an image id or a name starting with
+  `nanodeploy`. Without a tag, it now means `:latest`.
+
+If a proxy other than cloudflared is in front of Caddy, check that it clears
+`CF-Connecting-IP` as [the Nginx example](../examples/nginx.conf) does: Caddy reads
+it first, so a visitor could otherwise choose the address they are counted under.
+
 ## Security update: 14 November 2026
 
 An ordinary update: `./install.sh`, or the automatic updater. Nothing changes in

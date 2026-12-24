@@ -28,6 +28,15 @@
 	order request_header before forward_auth
 }
 
+# gate and the control plane count requests per client address. The header is
+# set again here, on the way out: Caddy drops the headers a client lists in
+# "Connection" after request_header ran, so a client could remove it by name.
+(nanodeploy_platform) {
+	reverse_proxy {args[0]} {
+		header_up X-Nanodeploy-Client-IP {client_ip}
+	}
+}
+
 # Every access decision is gate's: it reads the app's policy and the caller's
 # session or access key from the database and answers 200 (with the identity
 # headers when someone is signed in, without when an anonymous visitor may
@@ -36,6 +45,7 @@
 (nanodeploy_gate) {
 	forward_auth gate:4000 {
 		uri /verify?app={args[0]}
+		header_up X-Nanodeploy-Client-IP {client_ip}
 		copy_headers Remote-User Remote-Name Remote-Email Remote-Groups Remote-Sub Remote-Roles Remote-Via
 	}
 }
@@ -57,8 +67,8 @@
 
 # identity headers are gateway-owned, never accept them from a client
 (nanodeploy_strip) {
-	# Overwrite any client-supplied value; gate uses this single address for its
-	# rate limiter instead of the attacker-controlled left end of an XFF list.
+	# Overwrite any client-supplied value instead of trusting the
+	# attacker-controlled left end of an XFF list.
 	request_header X-Nanodeploy-Client-IP {client_ip}
 	request_header -Remote-User
 	request_header -Remote-Name
@@ -84,7 +94,7 @@ http://auth.{$APPS_DOMAIN} {
 		respond 404
 	}
 	handle {
-		reverse_proxy gate:4000
+		import nanodeploy_platform gate:4000
 	}
 }
 
@@ -105,7 +115,7 @@ http://deploy.{$APPS_DOMAIN} {
 	# recognizes its syntax, so it no longer needs a copy of the root token.
 	@cli header_regexp Authorization ^Bearer\s[A-Za-z0-9_-]{24,128}$
 	handle @cli {
-		reverse_proxy control-plane:8000
+		import nanodeploy_platform control-plane:8000
 	}
 	# per-app deploy keys skip the login too. Caddy cannot know whether a key is
 	# valid, only its exact shape: the control plane checks it against the
@@ -113,7 +123,7 @@ http://deploy.{$APPS_DOMAIN} {
 	# deploy and logs routes of its own app.
 	@deploykey header_regexp Authorization ^Bearer\sndd_[A-Za-z0-9_-]{43}$
 	handle @deploykey {
-		reverse_proxy control-plane:8000
+		import nanodeploy_platform control-plane:8000
 	}
 	# GitHub and GitLab webhooks: no session, the control plane checks each
 	# delivery's signature or secret token before reading it
@@ -121,16 +131,16 @@ http://deploy.{$APPS_DOMAIN} {
 		request_body {
 			max_size 2MB
 		}
-		reverse_proxy control-plane:8000
+		import nanodeploy_platform control-plane:8000
 	}
 	# the sign-in callback of the console's own session
 	handle /_nd/* {
-		reverse_proxy gate:4000
+		import nanodeploy_platform gate:4000
 	}
 	# a browser: an administrator who signed in within the last 12 hours
 	handle {
 		import nanodeploy_gate __console
-		reverse_proxy control-plane:8000
+		import nanodeploy_platform control-plane:8000
 	}
 }
 

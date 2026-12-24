@@ -176,6 +176,9 @@ docker network inspect nanodeploy_edge --format '{{range .IPAM.Config}}{{.Gatewa
 
 Ajoutez seulement l'adresse précise avec `/32`, puis exécutez
 `docker compose up -d caddy`. Ne faites pas confiance à toutes les plages privées.
+Caddy lit `CF-Connecting-IP` avant `X-Forwarded-For` : un proxy autre que
+cloudflared doit vider cet en-tête, sinon un visiteur choisit l'adresse sous
+laquelle il est compté.
 Un proxy dans un autre conteneur ne peut pas utiliser son propre `localhost`
 pour joindre le loopback de l'hôte. Les options de raccordement et des exemples
 détaillés sont dans le [guide réseau](INSTALL.md#https-and-dns).
