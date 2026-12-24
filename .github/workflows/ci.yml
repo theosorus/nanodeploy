@@ -81,10 +81,9 @@ jobs:
           node-version: 24
       - run: bash -n install.sh scripts/*.sh e2e/smoke.sh
       - run: node --test scripts/install.test.mjs scripts/update-security.test.mjs
-      # pinned: an action on @master can change under you between two runs
-      - uses: ludeeus/action-shellcheck@2.0.0
-        with:
-          severity: warning
+      # the runner's own shellcheck: no third-party action in the pipeline whose
+      # green result lets servers update themselves
+      - run: shellcheck --severity=warning install.sh scripts/*.sh e2e/smoke.sh
 
   compose:
     runs-on: ubuntu-latest
