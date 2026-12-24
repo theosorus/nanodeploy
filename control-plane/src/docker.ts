@@ -429,9 +429,14 @@ async function execIn(container: string, cmd: string[], stdout?: NodeJS.Writable
   }
   const { ExitCode } = await exec.inspect();
   if (ExitCode !== 0) {
-    throw new Error(`${cmd[0]} failed: ${errors.trim().slice(-500)}`);
+    const program = cmd[0] === "timeout" ? cmd[2] : cmd[0];
+    throw new Error(`${program} failed: ${errors.trim().slice(-500) || `exit code ${ExitCode}`}`);
   }
 }
+
+// Dumps and restores run SQL an app wrote (index expressions, constraints),
+// which can go on forever while the deploy lock is held.
+const TIME_LIMIT = ["timeout", "1800"];
 
 // custom format: compressed, and pg_restore can clean and recreate from it
 export async function dumpDatabase(db: string, file: string, password: string) {
@@ -445,7 +450,7 @@ export async function dumpDatabase(db: string, file: string, password: string) {
     ]);
     // Do not start Docker until the destination opened successfully. Otherwise
     // an early file error leaves an exec streaming into a destroyed writable.
-    await execIn(PG_CONTAINER, ["pg_dump", "-h", "127.0.0.1", "-U", db, "--lock-wait-timeout=10s", "-Fc", "-d", db], out, [`PGPASSWORD=${password}`]);
+    await execIn(PG_CONTAINER, [...TIME_LIMIT, "pg_dump", "-h", "127.0.0.1", "-U", db, "--lock-wait-timeout=10s", "-Fc", "-d", db], out, [`PGPASSWORD=${password}`]);
     out.end();
     await written;
   } catch (err) {
@@ -481,7 +486,7 @@ export async function restoreDatabase(db: string, file: string, password: string
     // Dump SQL runs as the app, including any app-controlled functions or
     // expression indexes. The privileged commands below only rename databases.
     await execIn(PG_CONTAINER, [
-      "pg_restore", "-h", "127.0.0.1", "-U", db, "--no-owner", "--no-privileges",
+      ...TIME_LIMIT, "pg_restore", "-h", "127.0.0.1", "-U", db, "--no-owner", "--no-privileges",
       "--single-transaction", "-d", replacement, `/tmp/${name}`,
     ], undefined, [`PGPASSWORD=${password}`]);
     await execIn(PG_CONTAINER, ["psql", "-U", "postgres", "-d", "postgres", "-v", "ON_ERROR_STOP=1", "-c", `

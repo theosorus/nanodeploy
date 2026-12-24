@@ -202,3 +202,59 @@ test("a backend starting after the first request receives its POST exactly once"
     await rm(work, { recursive: true, force: true });
   }
 });
+
+test("the gateway file states the client address and request path whatever the client nominates", { skip: !image, timeout: 40000 }, async () => {
+  const work = await mkdtemp(join(tmpdir(), "nanodeploy-caddy-gateway-"));
+  const prefix = `nanodeploy-audit-gateway-${process.pid}`;
+  process.env.APPS_DOMAIN = "apps.audit.invalid";
+  const { renderSite } = await import("../src/caddy.ts");
+  const created: string[][] = [];
+  try {
+    await mkdir(join(work, "conf.d"));
+    // a name full of Caddyfile syntax must stay a name
+    await writeFile(join(work, "conf.d", "notes.caddy"),
+      renderSite({ ...app("notes", [{ path: "/api/admin/*", role: "moderator" }]), name: "# <<X `a\" {b}", port: 3000 } as any));
+    await exec("docker", ["network", "create", prefix]);
+    created.push(["network", "rm", prefix]);
+    // stands in for gate and the control plane: answers with what it was told
+    const echo = `const http=require('node:http'); const h=(q,s)=>{s.statusCode=q.url.startsWith('/verify')?418:200;
+      s.end(JSON.stringify({ip:q.headers['x-nanodeploy-client-ip']??null,uri:q.headers['x-forwarded-uri']??null,sub:q.headers['remote-sub']??null}))};
+      http.createServer(h).listen(4000); http.createServer(h).listen(8000);`;
+    await exec("docker", ["run", "--detach", "--rm", "--name", `${prefix}-echo`, "--network", prefix, "--network-alias", "gate",
+      "--network-alias", "control-plane", "--memory", "96m", "node:24-bookworm-slim", "node", "-e", echo]);
+    created.push(["rm", "--force", `${prefix}-echo`]);
+    await exec("docker", ["run", "--detach", "--rm", "--name", `${prefix}-caddy`, "--network", prefix, "--memory", "128m",
+      "--env", "APPS_DOMAIN=apps.audit.invalid", "--publish", "127.0.0.1::80",
+      "--volume", `${fileURLToPath(new URL("../../caddy/Caddyfile", import.meta.url))}:/etc/caddy/Caddyfile:ro`,
+      "--volume", `${work}/conf.d:/etc/caddy/conf.d:ro`, image!]);
+    created.push(["rm", "--force", `${prefix}-caddy`]);
+    const port = (await exec("docker", ["port", `${prefix}-caddy`, "80/tcp"])).stdout.trim().split(":").at(-1);
+    const request = (slug: string, path: string, headers: Record<string, string> = {}) => new Promise<any>((resolve, reject) => {
+      get({ hostname: "127.0.0.1", port, path, headers: { Host: `${slug}.apps.audit.invalid`, ...headers } }, (res) => {
+        const chunks: Buffer[] = [];
+        res.on("data", (chunk) => chunks.push(chunk));
+        res.once("error", reject);
+        res.once("end", () => { try { resolve(JSON.parse(Buffer.concat(chunks).toString())); } catch (err) { reject(err); } });
+      }).once("error", reject);
+    });
+    let expected: any;
+    for (let i = 0; i < 50 && !expected?.ip; i++) {
+      expected = await request("auth", "/login").catch(() => null);
+      if (!expected) await new Promise((r) => setTimeout(r, 200));
+    }
+    assert.match(String(expected?.ip), /^[0-9a-f.:]+$/, "the gateway must tell the client address");
+    const hostile = { Connection: "X-Nanodeploy-Client-IP, X-Forwarded-Uri", "X-Nanodeploy-Client-IP": "192.0.2.66",
+      "X-Forwarded-Uri": "/", "X-Forwarded-For": "192.0.2.66", "Remote-Sub": "admin" };
+    const bearer = { Authorization: `Bearer ndd_${"a".repeat(43)}` };
+    for (const [slug, path, extra] of [["auth", "/login", {}], ["deploy", "/api/me", bearer], ["deploy", "/hooks/x", {}],
+      ["deploy", "/_nd/me", {}], ["deploy", "/", {}], ["notes", "/_nd/me", {}], ["notes", "/api/admin/x", {}]] as const) {
+      const seen = await request(slug, path, { ...hostile, ...extra });
+      assert.equal(seen.ip, expected.ip, `${slug}${path}`);
+      assert.equal(seen.sub, null, `${slug}${path}`);
+      if (slug === "notes" && path.startsWith("/api")) assert.equal(seen.uri, path, "gate must judge the real path");
+    }
+  } finally {
+    for (const args of created.reverse()) await exec("docker", args).catch(() => {});
+    await rm(work, { recursive: true, force: true });
+  }
+});

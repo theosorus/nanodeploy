@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { Hono } from "hono";
-import { consoleCsp, sameConsoleOrigin } from "../src/http-security.ts";
+import { addressKey, consoleCsp, sameConsoleOrigin } from "../src/http-security.ts";
 
 process.env.APPS_DOMAIN = "apps.audit.invalid";
 process.env.PUBLIC_SCHEME = "https";
@@ -33,4 +33,12 @@ test("the console CSP permits only the actual inline script and trusted form tar
   assert.match(csp, /object-src 'none'/);
   assert.match(csp, /frame-ancestors 'none'/);
   assert.match(csp, /form-action 'self' https:\/\/github.com/);
+});
+
+test("request budgets follow an IPv6 subscriber, not each of their addresses", () => {
+  assert.equal(addressKey("2001:db8:1:2::1"), addressKey("2001:DB8:1:2:ffff:ffff:ffff:ffff"));
+  assert.notEqual(addressKey("2001:db8:1:2::1"), addressKey("2001:db8:1:3::1"));
+  assert.equal(addressKey("::ffff:192.0.2.7"), "192.0.2.7");
+  assert.equal(addressKey("192.0.2.7"), "192.0.2.7");
+  assert.equal(addressKey("unknown"), "unknown");
 });

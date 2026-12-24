@@ -20,7 +20,7 @@ import * as forges from "./forges.js";
 import * as secrets from "./secrets.js";
 import { randomBytes } from "node:crypto";
 import { verifyConsoleSession } from "./console-auth.js";
-import { consoleCsp, requestBudget, sameConsoleOrigin } from "./http-security.js";
+import { addressKey, consoleCsp, requestBudget, sameConsoleOrigin } from "./http-security.js";
 
 const APPS_DIR = process.env.APPS_DIR ?? "/srv/apps";
 const TOKEN = process.env.DEPLOY_TOKEN ?? "";
@@ -49,7 +49,7 @@ app.use("*", async (c, next) => {
   c.header("Referrer-Policy", "no-referrer");
   c.header("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'; base-uri 'none'");
   if (c.req.path.startsWith("/api/") || c.req.path.startsWith("/hooks/")) {
-    const ip = c.req.header("x-nanodeploy-client-ip") ?? "unknown";
+    const ip = addressKey(c.req.header("x-nanodeploy-client-ip") ?? "unknown");
     const wait = (c.req.path.startsWith("/hooks/") ? hookBudget : apiBudget)(ip);
     if (wait) {
       c.header("Retry-After", String(wait));
@@ -69,6 +69,7 @@ async function initialize() {
   await store.initState();
   await store.migrateState();
   await store.initGate();
+  await store.capAppConnections();
   // Accounts from Pocket ID first, with their ids; retried until it answers.
   if ((await accounts.importFromPocketId()) < 0) {
     const retry = setInterval(async () => {

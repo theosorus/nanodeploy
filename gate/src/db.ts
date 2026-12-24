@@ -86,6 +86,9 @@ export async function setPassword(userId: string, hash: string) {
     do update set secret = excluded.secret, created_at = now()`;
 }
 
+export const deletePassword = (userId: string) =>
+  sql`delete from gate.credentials where user_id = ${userId} and kind = 'password'`;
+
 export const markPasswordUsed = (userId: string) =>
   sql`update gate.credentials set last_used_at = now() where user_id = ${userId} and kind = 'password'`;
 

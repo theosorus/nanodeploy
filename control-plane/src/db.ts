@@ -246,6 +246,18 @@ export async function deleteApp(slug: string) {
   await admin`delete from apps where slug = ${slug}`;
 }
 
+// Postgres has 60 connections for everyone. Without a cap, one app that leaks or
+// hoards them locks out every other app, gate and the control plane.
+const APP_CONNECTIONS = 15;
+
+// Roles created before the cap existed. One set by hand is left alone.
+export async function capAppConnections() {
+  const roles = await admin<{ rolname: string }[]>`
+    select r.rolname from pg_roles r join apps a on a.db_user = r.rolname
+    where r.rolconnlimit = -1 and r.rolname ~ '^app_[a-z0-9_]+$'`;
+  for (const { rolname } of roles) await admin.unsafe(`alter role "${rolname}" connection limit ${APP_CONNECTIONS}`);
+}
+
 // one database and one role per app, no cross-app visibility
 export async function provisionDatabase(slug: string) {
   const existing = await getApp(slug);
@@ -256,9 +268,9 @@ export async function provisionDatabase(slug: string) {
   const password = randomBytes(18).toString("hex");
   const databases = await admin`select 1 from pg_database where datname = ${user}`;
 
-  await admin.unsafe(`create role "${user}" login password '${password}'`).catch(async (e) => {
+  await admin.unsafe(`create role "${user}" login password '${password}' connection limit ${APP_CONNECTIONS}`).catch(async (e) => {
     if (e.code !== "42710") throw e;
-    await admin.unsafe(`alter role "${user}" with password '${password}'`);
+    await admin.unsafe(`alter role "${user}" with password '${password}' connection limit ${APP_CONNECTIONS}`);
   });
   await admin.unsafe(`create database "${user}" owner "${user}"`).catch((e) => {
     if (e.code !== "42P04") throw e;
@@ -276,9 +288,45 @@ export function databaseUrl(user: string, password: string) {
   return url.href;
 }
 
+// Runs SQL as an app, in its own database. Its objects are hostile input: a
+// migration, or a view put in place of _migrations, can run forever, and the
+// caller holds the deploy lock meanwhile. Past the deadline the backend is
+// terminated, which SQL cannot catch, unlike a statement_timeout.
+async function asApp<T>(url: string, deadlineMs: number, work: (sql: Sql) => Promise<T>): Promise<T> {
+  const sql = postgres(url, { max: 1 });
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    const backend = () => sql<{ pid: number }[]>`select pg_backend_pid() as pid`;
+    const [{ pid }] = await backend().catch(async (err) => {
+      // the running app holds all its connections: a deploy that would fix
+      // it must still get one
+      if (err?.code !== "53300") throw err;
+      await disconnectDatabase(new URL(url).pathname.slice(1));
+      return backend();
+    });
+    const expired = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        reject(new Error(`the app's database did not finish within ${Math.round(deadlineMs / 1000)} s`));
+        admin`select pg_terminate_backend(${pid})`.catch((err) => console.error("could not stop an app's SQL", err));
+      }, deadlineMs);
+    });
+    return await Promise.race([work(sql), expired]);
+  } finally {
+    clearTimeout(timer);
+    await sql.end({ timeout: 5 });
+  }
+}
+
+// Bounded by the number of files: the table belongs to the app, which can fill
+// it, or replace it with anything.
+const appliedMigrations = async (sql: Sql, files: string[]) =>
+  new Set((await sql<{ name: string }[]>`
+    select left(name::text, 512) as name from _migrations
+    where name::text = any(${files}) limit ${files.length}`).map((r) => r.name));
+
 // The migration files of a bundle that the app's database has not applied yet.
 // No database yet means every file is pending.
-export async function pendingMigrations(dir: string, url: string | null): Promise<string[]> {
+export async function pendingMigrations(dir: string, url: string | null, deadlineMs = 30_000): Promise<string[]> {
   let files: string[];
   try {
     files = (await readdir(dir)).filter((f) => f.endsWith(".sql")).sort();
@@ -286,15 +334,12 @@ export async function pendingMigrations(dir: string, url: string | null): Promis
     return [];
   }
   if (!url || files.length === 0) return files;
-  const sql = postgres(url, { max: 1 });
-  try {
+  return asApp(url, deadlineMs, async (sql) => {
     const [{ t }] = await sql<{ t: string | null }[]>`select to_regclass('_migrations')::text as t`;
     if (!t) return files;
-    const done = new Set((await sql<{ name: string }[]>`select name from _migrations`).map((r) => r.name));
+    const done = await appliedMigrations(sql, files);
     return files.filter((f) => !done.has(f));
-  } finally {
-    await sql.end();
-  }
+  });
 }
 
 // Deleting an app (or a preview) takes its database and role with it. A kept
@@ -322,7 +367,7 @@ const DUPLICATE_HINT = ". The database already has what this file creates: a dep
   "new one; or the database was left by an earlier app with this slug";
 
 // migrations run here, once per deploy, never at app boot
-export async function runMigrations(dir: string, url: string) {
+export async function runMigrations(dir: string, url: string, deadlineMs = 10 * 60_000): Promise<string[]> {
   let files: string[];
   try {
     files = (await readdir(dir)).filter((f) => f.endsWith(".sql")).sort();
@@ -331,30 +376,25 @@ export async function runMigrations(dir: string, url: string) {
   }
   if (files.length === 0) return [];
 
-  const sql = postgres(url, { max: 1 });
   const applied: string[] = [];
-  try {
+  await asApp(url, deadlineMs, async (sql) => {
     await sql`create table if not exists _migrations (
       name text primary key, applied_at timestamptz not null default now())`;
-    const done = new Set(
-      (await sql<{ name: string }[]>`select name from _migrations`).map((r) => r.name),
-    );
+    const done = await appliedMigrations(sql, files);
     for (const file of files) {
       if (done.has(file)) continue;
       const body = await readFile(join(dir, file), "utf8");
       try {
-        await sql.begin(async (tx) => {
-          await tx.unsafe(body);
-          await tx`insert into _migrations (name) values (${file})`;
-        });
+        // One message, not sql.begin: when SQL ends its own connection (any
+        // role may), the driver's rollback writes to a closed socket and
+        // throws where nothing can catch it, which ends the control plane.
+        await sql.unsafe(`begin;\n${body}\n;insert into _migrations (name) values ('${file.replace(/'/g, "''")}');commit`);
       } catch (err: any) {
         err.message = `${file}: ${err.message}${DUPLICATE_OBJECT.has(err?.code) ? DUPLICATE_HINT : ""}`;
         throw err;
       }
       applied.push(file);
     }
-  } finally {
-    await sql.end();
-  }
+  });
   return applied;
 }

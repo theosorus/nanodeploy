@@ -3,7 +3,8 @@ import { connect } from "node:net";
 import { pathToFileURL } from "node:url";
 import { destination, endToEndHeaders } from "./policy.mjs";
 
-export function createProxy() {
+// The resolver is a parameter for the tests only: they need an upstream on loopback.
+export function createProxy(resolveTarget = destination) {
   const server = createServer({ maxHeaderSize: 16 * 1024, requestTimeout: 60_000, headersTimeout: 10_000 }, async (req, res) => {
     let remote;
     req.on("error", () => remote?.destroy());
@@ -11,16 +12,22 @@ export function createProxy() {
     try {
       const url = new URL(req.url);
       if (url.protocol !== "http:" || url.username || url.password) throw new Error("invalid proxy URL");
-      const target = await destination(url.hostname, Number(url.port || 80));
+      const target = await resolveTarget(url.hostname, Number(url.port || 80));
       remote = request({ hostname: target.address, family: target.family, port: target.port,
         method: req.method, path: url.pathname + url.search,
         headers: { ...endToEndHeaders(req.headers), host: url.host }, agent: false }, (answer) => {
-        res.writeHead(answer.statusCode ?? 502, endToEndHeaders(answer.headers));
         answer.on("error", () => res.destroy());
+        // Node parses answers it then refuses to send (a status of 050, say).
+        // Thrown from this callback, that would end the process every app shares.
+        try { res.writeHead(answer.statusCode, endToEndHeaders(answer.headers)); }
+        catch { remote.destroy(); unavailable(); return; }
         answer.pipe(res);
       });
+      const unavailable = () => { if (!res.headersSent) res.writeHead(502); res.end("upstream unavailable"); };
       remote.setTimeout(30_000, () => remote.destroy());
-      remote.on("error", () => { if (!res.headersSent) res.writeHead(502); res.end("upstream unavailable"); });
+      remote.on("error", unavailable);
+      // no protocol switch through this proxy: answer now, not at the timeout
+      remote.on("upgrade", (_answer, socket) => { socket.destroy(); unavailable(); });
       req.on("aborted", () => remote.destroy());
       res.on("close", () => remote.destroy());
       req.pipe(remote);
@@ -49,7 +56,7 @@ export function createProxy() {
     try {
       const url = new URL(`http://${req.url}`);
       if (url.username || url.password || url.pathname !== "/" || url.search || url.hash || Number(url.port) !== 443) throw new Error("invalid CONNECT target");
-      const target = await destination(url.hostname, 443);
+      const target = await resolveTarget(url.hostname, 443);
       if (client.destroyed) return;
       upstream = connect({ host: target.address, family: target.family, port: target.port });
       const timer = setTimeout(() => upstream.destroy(), 10_000);

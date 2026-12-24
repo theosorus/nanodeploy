@@ -36,3 +36,14 @@ test("platform variables and ambiguous protection rules are refused", () => {
     assert.throws(() => parseManifest(stringify({ slug: "notes", roles: ["moderator"], protect: [{ path, role: "moderator" }] })));
   }
 });
+
+test("a build image cannot name another app's image on this server", () => {
+  const image = (name: string) => parseManifest(stringify({ slug: "notes", build: { image: name } })).build.image;
+  for (const name of ["nanodeploy/other:r3", "docker.io/nanodeploy/other:r3", "index.docker.io/nanodeploy/other:r3",
+    "nanodeploy-control-plane", `sha256:${"a".repeat(64)}`]) assert.throws(() => image(name), /registry/, name);
+  // a bare hexadecimal name is an image id for Docker, unless it carries a tag
+  assert.equal(image("016b3a5eeeee"), "016b3a5eeeee:latest");
+  assert.equal(image("node"), "node:latest");
+  assert.equal(image("registry.example:5000/team/node"), "registry.example:5000/team/node:latest");
+  for (const name of ["node:24-bookworm-slim", "ghcr.io/acme/nanodeploy-builder:1", `node@sha256:${"a".repeat(64)}`]) assert.equal(image(name), name);
+});

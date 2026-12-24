@@ -152,8 +152,15 @@ export function parseManifest(raw: string): Manifest {
   };
   const image = line(m.build?.image, "image", "node:24-bookworm-slim")!;
   if (!/^[a-z0-9][a-z0-9._\/:@-]{0,199}$/.test(image)) bad(`build.image is not an image name: ${image.slice(0, 60)}`);
+  // Builds run with whatever image the server already has under that name. An
+  // app's own image holds its code, so another repository must not name it,
+  // whether by its tag or by an image id.
+  if (/^(?:[a-z0-9.-]*docker\.io\/)?(?:library\/)?nanodeploy|^sha256:/.test(image)) {
+    bad(`build.image must come from a registry, not from this server: ${image.slice(0, 60)}`);
+  }
   const build = {
-    image,
+    // Without a tag, Docker also reads a short hexadecimal name as an image id.
+    image: /[:@]/.test(image.split("/").at(-1)!) ? image : `${image}:latest`,
     // null: npm ci when a lockfile exists, npm install otherwise
     install: m.build?.install === "" ? "" : line(m.build?.install, "install", null),
     command: line(m.build?.command, "command", "npm run build")!,

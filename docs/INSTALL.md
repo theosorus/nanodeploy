@@ -208,8 +208,10 @@ docker network inspect nanodeploy_edge --format '{{range .IPAM.Config}}{{.Gatewa
 For a gateway address such as `172.18.0.1`, use its exact `/32`, not the whole
 private address space. Preserve the existing loopback entries if needed:
 `TRUSTED_PROXY_CIDRS="127.0.0.1/32 ::1/128 172.18.0.1/32"` (replace the example).
-Your public proxy must overwrite client-supplied forwarding headers. Recreate
-Caddy after changes:
+Your public proxy must overwrite client-supplied forwarding headers. Caddy reads
+`CF-Connecting-IP` before `X-Forwarded-For`: a proxy other than cloudflared must
+clear it, or visitors choose the address they are counted under. Recreate Caddy
+after changes:
 
 ```bash
 docker compose up -d caddy
