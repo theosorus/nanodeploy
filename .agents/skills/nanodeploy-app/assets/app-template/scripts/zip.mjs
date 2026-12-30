@@ -261,7 +261,8 @@ function checkServerBundle(code, entry, problems, warnings) {
     problems.push(`${entry} imports ${[...missing].join(", ")} at runtime, but the server image has no node_modules. ` +
       `Bundle everything: use the template's "build" script (esbuild --bundle) and do not mark packages as external.`);
   }
-  const dynamic = /\brequire\(\s*["']([^"'.\/][^"']*)["']\s*\)/g;
+  // not right after a quote: that is text, such as the code that ajv can print
+  const dynamic = /(?<!["'`])\brequire\(\s*["']([^"'.\/][^"']*)["']\s*\)/g;
   const required = new Set();
   for (const m of code.matchAll(dynamic)) if (!isBuiltin(m[1])) required.add(m[1]);
   if (required.size) {

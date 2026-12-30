@@ -1,9 +1,12 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
 import { inflateRawSync } from "node:zlib";
 // @ts-expect-error plain JavaScript module without type declarations
-import { checkManifest, parseYaml, writeZip } from "../scripts/zip.mjs";
+import { checkManifest, collectDeploy, parseYaml, writeZip } from "../scripts/zip.mjs";
 
 // Reads the central directory back: what the platform's unzip will see.
 function readZip(buf: Buffer) {
@@ -73,4 +76,17 @@ test("an archive round-trips with forward slashes and regular-file modes", () =>
   assert.equal(files["dist/assets/app.js"].data.toString(), big.toString());
   assert.equal(files["app.yaml"].mode & 0o170000, 0o100000);
   assert.throws(() => writeZip([{ name: "dist\\index.html", data: Buffer.alloc(0) }]), /unsafe/);
+});
+
+test("only a real require() of a missing package is reported", async () => {
+  const root = await mkdtemp(join(tmpdir(), "nanodeploy-require-"));
+  try {
+    await writeFile(join(root, "app.yaml"), "slug: a-b\nfrontend: false\nbackend: { entry: server.js, port: 3000 }\n");
+    const warnings = async (code: string) => {
+      await writeFile(join(root, "server.js"), code);
+      return (await collectDeploy(root)).warnings.filter((w: string) => w.includes("require()"));
+    };
+    assert.deepEqual(await warnings("x.code = 'require(\"ajv/dist/runtime/equal\").default'; y = _`require(\"ajv-formats\").a`;"), []);
+    assert.equal((await warnings("const a = require(\"left-pad\");")).length, 1);
+  } finally { await rm(root, { recursive: true, force: true }); }
 });
