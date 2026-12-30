@@ -80,8 +80,10 @@ for scripts without writing any auth code.
 
 - After `idle.timeout` (default `10m`) without an `/api` request, the
   container is stopped: 0 MB, 0 CPU.
-- The next `/api` request starts it. The first answer is the waiting page;
-  the real answer follows in about a second.
+- The next `/api` request starts it. In a browser, the first answer is the
+  waiting page; the real answer follows in about a second.
+- A request with a personal access key gets no waiting page: it is held until
+  the app answers, 30 seconds at most.
 - `idle.warm: true`, or **Always active** in the app's Settings, keeps it
   running permanently for about 40 MB. The dashboard setting wins over
   `app.yaml`. Only for apps that truly must run continuously.

@@ -40,6 +40,7 @@ packages that cannot work here.
 | `server/schema.ts` | Drizzle tables | **Replace** the `notes` table with yours |
 | `server/db.ts` | Postgres client, pool `max: 3` | Keep as is |
 | `server/auth.ts` | `tryGetUser`, `getUser`, `hasRole`, `requireRole` | Keep as is |
+| `server/mcp.ts` | `connector()`: lets Claude use the app, see [claude-connector.md](claude-connector.md) | Unused until imported; keep as is |
 | `src/App.tsx` | The demo notes interface | **Replace** with your interface |
 | `src/main.tsx` | Mounts React, imports `styles.css` then `theme.css` | Keep as is |
 | `src/client.ts` | `api()`: JSON calls that survive the wake-up page | Keep as is; always use it |
