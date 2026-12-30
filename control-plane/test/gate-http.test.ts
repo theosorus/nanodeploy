@@ -212,6 +212,32 @@ test("a sibling origin cannot open a WebSocket with a visitor's session", option
   assert.equal((await verify({ ...plain, origin: "https://other-app.apps.audit.invalid" })).status, 200);
 });
 
+test("an access key acts as its owner, says so to Caddy, and stays within its apps", options, async () => {
+  const key = `ndk_${randomBytes(32).toString("base64url")}`;
+  await store.sql`insert into gate.access_keys (user_id, key_hash, hint, label, apps, expires_at)
+    values ('member', ${hash(key)}, 'ndk_audit', 'connector', ${["private-app"]}, now() + interval '1 day')`;
+  const verify = (app: string, uri: string, auth: Record<string, string>) => {
+    const host = `${app}.apps.audit.invalid`;
+    return request(`/verify?app=${app}`, { host, ...auth.cookie ? { cookie: auth.cookie } : {},
+      headers: { "x-forwarded-host": host, "x-forwarded-uri": uri, "x-forwarded-method": auth.cookie ? "GET" : "POST",
+        ...auth.key ? { authorization: `Bearer ${auth.key}` } : {} } });
+  };
+  try {
+    const call = await verify("private-app", "/api/mcp", { key });
+    assert.equal(call.status, 200);
+    assert.equal(call.headers["remote-sub"], "member");
+    // the routes in caddy.ts choose how to wake an app on this very value
+    assert.equal(call.headers["remote-via"], "key");
+    assert.equal((await verify("private-app", "/api/items", { cookie: hostCookie })).headers["remote-via"], "session");
+    assert.equal((await verify("private-app", "/api/admin/mcp", { key })).status, 403, "a key has no more rights than its owner");
+    assert.equal((await verify("other-app", "/api/mcp", { key })).status, 403, "a key limited to one app opens no other");
+    await store.sql`update gate.access_keys set expires_at = now() - interval '1 minute' where key_hash = ${hash(key)}`;
+    assert.equal((await verify("private-app", "/api/mcp", { key })).status, 401, "an expired key opens nothing");
+  } finally {
+    await store.sql`delete from gate.access_keys where key_hash = ${hash(key)}`;
+  }
+});
+
 test("a control character in a profile cannot break the identity headers", options, async () => {
   await store.sql`update gate.users set display_name = ${"Audit\u0007 Mem\u007fber"}, email = ${"audit\u001f@audit.invalid"} where id = 'member'`;
   try {

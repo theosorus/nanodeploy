@@ -115,6 +115,9 @@ services:
     command:
       - start
       - --provider.name=docker
+      # a request with an access key is held while its app starts (caddy.ts). The
+      # default looks every 5 s, for an app that is up in a fraction of one.
+      - --strategy.blocking.default-refresh-frequency=250ms
     environment:
       # never the raw socket: sablier only has to start and stop containers, and
       # ":ro" on a socket mount restricts nothing at all (it is the API that
