@@ -80,6 +80,15 @@ After editing the schema, run `npm run db:generate`, review the SQL and keep
 Never change a migration already deployed. Prefer additive schema changes so
 an earlier release can still run against the current database.
 
+## Use the app from Claude
+
+`server/mcp.ts` is optional: it turns functions of the app into tools that
+Claude can call, in a chat or behind an iPhone widget, while the app stays
+private. Mount it on `/api/mcp`, as shown at the top of the file. Each person
+creates a personal access key limited to this app on their account page and gives
+it to their own Claude connector, with `https://<slug>.apps.example.com/api/mcp`.
+The gateway checks the key: the app needs no sign-in code.
+
 ## Checks and Git deployments
 
 ```bash

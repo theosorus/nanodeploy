@@ -218,7 +218,9 @@ moderator is a click in the app's panel. On public pages the app still learns
 who is signed in, so it can show the moderation buttons to the right people.
 
 Each person has an account page at `auth.apps.example.com`: password, passkeys,
-and personal access keys for scripts that call their apps. A session is bound
+and personal access keys for scripts that call their apps. The same keys let
+Claude, or an iPhone widget it makes, use a private app through `/api/mcp`
+(`server/mcp.ts` in the template). A session is bound
 to one host: an app never receives a cookie it could replay anywhere else. The
 console asks you to confirm it is you every 12 hours, and only accounts flagged
 as administrators reach it. Scripts and AI agents get a deploy key per app.

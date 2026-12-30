@@ -50,6 +50,21 @@ updating. Automatic updates read the same `.env` setting. New installations
 keep the Docker 28+ default; plan an OS/engine upgrade to leave compatibility
 mode.
 
+## Next update: apps that Claude can use
+
+An ordinary update: `./install.sh`, or the automatic updater. Nothing changes in
+the database or in `.env`.
+
+- **Calls with an access key wait for a sleeping app.** They used to receive the
+  HTML waiting page, which no script can read. They are now held until the app
+  answers, 30 seconds at most. Browsers keep the waiting page. The routes of
+  existing apps are written again at the next start of the control plane.
+- **Sablier is created again**, for a shorter polling interval. At its start it
+  puts awake apps to sleep, except those that are always active; the next visit
+  wakes them as usual.
+- **The app template has `server/mcp.ts`**, to use a private app from Claude or
+  an iPhone widget. Existing apps are not affected.
+
 ## Security update: 24 December 2026
 
 An ordinary update: `./install.sh`, or the automatic updater. Nothing changes in

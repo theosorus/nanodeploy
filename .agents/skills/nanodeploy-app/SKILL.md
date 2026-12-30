@@ -1,6 +1,6 @@
 ---
 name: nanodeploy-app
-description: "Builds, changes and ships web apps for Nanodeploy, a self-hosted platform where apps sleep when idle, share one Postgres and get their users from a sign-in gateway. Covers the bundled app template, app.yaml, the code rules that keep a sleeping app working, and both ways to ship: a ZIP archive (built here, dropped on the dashboard or uploaded with a deploy key) or a GitHub/GitLab repository the server builds on every push. Use when the user wants to create, modify, fix or deploy a web app, internal tool, dashboard, tracker or mini SaaS for Nanodeploy or their own server, asks for a zip to deploy, wants to make a repository or existing project deployable on Nanodeploy, or mentions app.yaml, deploy keys (ndd_), Sablier or the app template. Not for installing or operating the platform itself: use nanodeploy-setup."
+description: "Builds, changes and ships web apps for Nanodeploy, a self-hosted platform where apps sleep when idle, share one Postgres and get their users from a sign-in gateway. Covers the bundled app template, app.yaml, the code rules that keep a sleeping app working, and both ways to ship: a ZIP archive (built here, dropped on the dashboard or uploaded with a deploy key) or a GitHub/GitLab repository the server builds on every push. Use when the user wants to create, modify, fix or deploy a web app, internal tool, dashboard, tracker or mini SaaS for Nanodeploy or their own server, asks for a zip to deploy, wants to connect such an app to Claude (MCP connector, iPhone widget), wants to make a repository or existing project deployable on Nanodeploy, or mentions app.yaml, deploy keys (ndd_), Sablier or the app template. Not for installing or operating the platform itself: use nanodeploy-setup."
 compatibility: "Needs Node.js 24+ and npm with access to the npm registry. Git deployments also need git, and the gh or glab CLI to open pull requests."
 license: MIT
 ---
@@ -117,6 +117,9 @@ npm warnings about install scripts (esbuild) are harmless. Then **read
   section "Adapt an existing project", then
   [references/build-the-app.md](references/build-the-app.md) for the rules the
   code must follow.
+- **Connect to Claude** (a chat, an iPhone widget, MCP): read
+  [references/claude-connector.md](references/claude-connector.md), for a new
+  app as for a live one. Never make an app public for that.
 
 When something fails, look up the exact message in
 [references/troubleshooting.md](references/troubleshooting.md) before
@@ -185,5 +188,6 @@ non-obvious decision.
 - [references/deploy-zip.md](references/deploy-zip.md): ZIP hand-over and ZIP upload
 - [references/deploy-git.md](references/deploy-git.md): Git deployments, previews, adapting an existing project
 - [references/change-an-app.md](references/change-an-app.md): changing a live app, migrations, rollback
+- [references/claude-connector.md](references/claude-connector.md): let Claude or an iPhone widget use a private app
 - [references/troubleshooting.md](references/troubleshooting.md): exact error messages, causes and fixes
 - `assets/app-template/`: the app template, identical to `templates/app-template/` in the Nanodeploy repository

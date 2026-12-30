@@ -52,6 +52,22 @@ test("always-on backends bypass Sablier and keep their authentication route", as
   }
 });
 
+test("a caller with an access key waits for a sleeping app, a browser gets the waiting page", async () => {
+  process.env.APPS_DOMAIN = "apps.audit.invalid";
+  const { renderSite } = await import("../src/caddy.ts");
+  const backend = { ...app("keys"), port: 3000 };
+  for (const access of ["private", "public"]) {
+    const site = renderSite({ ...backend, access } as any);
+    // one definition per site, or Caddy refuses the file
+    assert.equal(site.match(/@nd_key header Remote-Via key/g)?.length, 1);
+    const [waits, page] = site.slice(site.indexOf("handle @nd_key {")).split(/dynamic \{/);
+    assert.match(waits, /blocking \{\s+timeout 30s\s+\}/);
+    assert.match(page, /display_name "Audit"/);
+  }
+  assert.doesNotMatch(renderSite({ ...backend, warm: true } as any), /nd_key/);
+  assert.doesNotMatch(renderSite(app("static") as any), /nd_key/);
+});
+
 test("a real Caddy routes alternate protected paths through authentication", { skip: !image, timeout: 30000 }, async () => {
   const work = await mkdtemp(join(tmpdir(), "nanodeploy-caddy-routing-"));
   const name = `nanodeploy-audit-caddy-${process.pid}`;

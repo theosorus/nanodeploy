@@ -11,6 +11,29 @@ const DOMAIN = process.env.APPS_DOMAIN!;
 // them could break the whole config at reload. A single bad site file used to take every app down with it.
 const cleanName = (s: string) => s.replace(/[\r\n"{}$\\]/g, "").slice(0, 60);
 
+// Who calls decides how a sleeping app is woken. A browser gets Sablier's HTML
+// waiting page. A script, a Claude connector or a phone widget cannot read that
+// page: a request that carries a personal access key is held until the app
+// answers. gate sets Remote-Via, and nanodeploy_strip removes a client's own.
+const KEY_CALLER = "@nd_key header Remote-Via key";
+const KEY_WAKE_TIMEOUT = "30s";
+
+function wakeRoute(app: AppRow, strategy: string[], proxy: string[]): string[] {
+  // sablier is an unordered directive: it must live inside a route block or
+  // the whole site fails to parse (caddy then keeps its previous config and
+  // the app silently never gets routed)
+  return [
+    `route {`,
+    `\tsablier http://sablier:10000 {`,
+    `\t\tgroup ${app.slug}`,
+    `\t\tsession_duration ${app.idle_timeout}`,
+    ...strategy.map((line) => `\t\t${line}`),
+    `\t}`,
+    ...proxy.map((line) => `\t${line}`),
+    `}`,
+  ];
+}
+
 // The routes of an app once access is settled: its API through sablier to the
 // container, everything else from dist/.
 function appRoutes(app: AppRow, indent: string): string[] {
@@ -27,20 +50,10 @@ function appRoutes(app: AppRow, indent: string): string[] {
     // request briefly instead of returning a 502 during a cold start.
     const proxy = [`reverse_proxy app-${app.slug}:${app.port} {`, `\tlb_try_duration 5s`, `}`];
     if (!app.warm) {
-      // sablier is an unordered directive: it must live inside a route block or
-      // the whole site fails to parse (caddy then keeps its previous config and
-      // the app silently never gets routed)
-      out.push(`\troute {`);
-      out.push(`\t\tsablier http://sablier:10000 {`);
-      out.push(`\t\t\tgroup ${app.slug}`);
-      out.push(`\t\t\tsession_duration ${app.idle_timeout}`);
-      out.push(`\t\t\tdynamic {`);
-      out.push(`\t\t\t\tdisplay_name "${name}"`);
-      out.push(`\t\t\t\ttheme ghost`);
-      out.push(`\t\t\t}`);
-      out.push(`\t\t}`);
-      out.push(...proxy.map((line) => `\t\t${line}`));
-      out.push(`\t}`);
+      const wait = wakeRoute(app, [`blocking {`, `\ttimeout ${KEY_WAKE_TIMEOUT}`, `}`], proxy);
+      const page = wakeRoute(app, [`dynamic {`, `\tdisplay_name "${name}"`, `\ttheme ghost`, `}`], proxy);
+      out.push(`\thandle @nd_key {`, ...wait.map((line) => `\t\t${line}`), `\t}`);
+      out.push(`\thandle {`, ...page.map((line) => `\t\t${line}`), `\t}`);
     } else {
       out.push(...proxy.map((line) => `\t${line}`));
     }
@@ -76,6 +89,9 @@ export function renderSite(app: AppRow) {
   // that these files still load with the Caddyfile of an earlier version.
   lines.push(`\thandle /_nd/* {`, `\t\treverse_proxy gate:4000 {`,
     `\t\t\theader_up X-Nanodeploy-Client-IP {client_ip}`, `\t\t}`, `\t}`);
+
+  // defined once for the site: a public app renders its routes twice
+  if (app.port && !app.warm) lines.push(`\t${KEY_CALLER}`);
 
   if (app.access === "public" && !(app.protect ?? []).length) {
     lines.push(`\t@gated path /api/*`);
